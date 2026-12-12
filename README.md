@@ -309,7 +309,7 @@ xUnit Release covers the public `Excel.Scan` contract against the compiled nativ
 - **Trusted inputs:** The reader does not enforce zip decompression limits. Workbooks are trusted inputs.
 - **Unsupported cells:** Dates, errors, and formulas fail with a clear `ExcelException` naming the cell. Formulas are never evaluated.
 - **Scope:** One worksheet per scan. No writers, other Excel formats, object mapping, or parallel sheet queries.
-- **Publication:** Published to nuget.org as [`Ferrum.Excel`](https://www.nuget.org/packages/Ferrum.Excel/) (prerelease; current `0.1.0-alpha.2`).
+- **Publication:** [`Ferrum.Excel` 0.1.0](https://www.nuget.org/packages/Ferrum.Excel/0.1.0) is the release. The package includes `osx-arm64`, `linux-x64`, and `win-x64`.
 
 ## Contributing
 

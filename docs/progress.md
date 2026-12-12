@@ -94,4 +94,4 @@ Ferrum is faster on macOS, Windows, and Linux for the policies fixtures at 100,0
 
 ## Next unfinished task
 
-Publish `0.1.0` by pushing tag `v0.1.0` after these changes are on `main`. `0.1.0-alpha.1` and `0.1.0-alpha.2` are already on nuget.org.
+`0.1.0` is the nuget.org release, published by tag `v0.1.0`. `0.1.0-alpha.1` and `0.1.0-alpha.2` were the prereleases.
