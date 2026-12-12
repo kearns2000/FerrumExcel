@@ -1,8 +1,6 @@
-<p align="center">
-  <img src="assets/ferrum-logo.png" alt="Ferrum" width="128" />
-</p>
-
 # Ferrum.Excel
+
+![Ferrum](https://raw.githubusercontent.com/kearns2000/FerrumExcel/main/assets/ferrum-logo.png)
 
 [![CI](https://github.com/kearns2000/FerrumExcel/actions/workflows/ci.yml/badge.svg)](https://github.com/kearns2000/FerrumExcel/actions/workflows/ci.yml)
 [![.NET](https://img.shields.io/badge/.NET-11.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/download/dotnet/11.0)
@@ -234,7 +232,7 @@ xUnit Release covers the public `Excel.Scan` contract against the compiled nativ
 - **Trusted inputs:** The reader does not enforce zip decompression limits. Workbooks are trusted inputs.
 - **Unsupported cells:** Dates, errors, and formulas fail with a clear `ExcelException` naming the cell. Formulas are never evaluated.
 - **Scope:** One worksheet per scan. No writers, other Excel formats, object mapping, or parallel sheet queries.
-- **Publication:** Local pack works (`Ferrum.Excel.0.1.0-alpha.1`). Publication to nuget.org is intentionally disabled / not done.
+- **Publication:** Published to nuget.org as [`Ferrum.Excel`](https://www.nuget.org/packages/Ferrum.Excel/) (prerelease; current `0.1.0-alpha.2`).
 
 ## Contributing
 

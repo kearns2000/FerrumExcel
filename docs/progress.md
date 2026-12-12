@@ -58,9 +58,9 @@ Filtered time target missed (about 584% of ExcelReader.NET). Unfiltered time tar
 
 ## Stage 5 — Package and CI
 
-- [x] Local prerelease package `artifacts/packages/Ferrum.Excel.0.1.0-alpha.1.nupkg` with `runtimes/osx-arm64/native/libferrum_excel.dylib`
+- [x] Local prerelease package with `runtimes/{osx-arm64,linux-x64,win-x64}/native/` natives when packed from CI artifacts
 - [x] Clean console app, isolated package cache, no project reference. Printed `10000 policies, 1049500000 cents` from the app directory and from `/tmp`. The in-repo sample printed the same line from `/tmp`.
-- [ ] CI workflow is written at `.github/workflows/ci.yml` and was not executed. linux-x64 and win-x64 were not built or run. Publication is disabled.
+- [x] CI + nuget.org trusted publishing: `v0.1.0-alpha.1` published; `v0.1.0-alpha.2` adds PackageIcon/README logo fix and expanded PackageTags.
 
 ## Commands
 

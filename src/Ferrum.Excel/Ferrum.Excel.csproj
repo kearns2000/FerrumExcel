@@ -3,7 +3,7 @@
     <RootNamespace>Ferrum.Excel</RootNamespace>
     <AssemblyName>Ferrum.Excel</AssemblyName>
     <IsPackable>true</IsPackable>
-    <Version>0.1.0-alpha.1</Version>
+    <Version>0.1.0-alpha.2</Version>
     <PackageId>Ferrum.Excel</PackageId>
     <Authors>Patrick Kearns</Authors>
     <Copyright>Copyright (c) 2026 Patrick Kearns</Copyright>
@@ -11,8 +11,8 @@
     <PackageProjectUrl>https://github.com/kearns2000/FerrumExcel</PackageProjectUrl>
     <RepositoryUrl>https://github.com/kearns2000/FerrumExcel</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <Description>Column-selective .xlsx reader for .NET. Excel.Scan reads one local worksheet, projects chosen columns, optionally applies a numeric lower-bound filter in Rust before rows cross the ABI, and delivers matching rows through synchronous batches.</Description>
-    <PackageTags>xlsx;excel;reader;dotnet;spreadsheet;csharp;streaming;scan;filter</PackageTags>
+    <Description>High-performance column-selective .xlsx / Excel reader for .NET. On this repo's release harness, Ferrum is the fastest measured .NET Excel reader for the policies fixtures on osx-arm64 (scoped claim — see README). Excel.Scan reads one local worksheet, projects chosen columns, optionally applies a numeric lower-bound filter in Rust before rows cross the ABI, and delivers matching rows through synchronous batches.</Description>
+    <PackageTags>xlsx;excel;reader;dotnet;spreadsheet;csharp;streaming;scan;filter;fast;fastest;performance;high-performance;excel-reader;xlsx-reader;excel-scan;column-selective;worksheet;workbook;openxml;rust;native;abi;batch;low-allocation;speed;throughput</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>ferrum-logo.png</PackageIcon>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -71,8 +71,9 @@
   </Target>
 
   <ItemGroup>
-    <None Include="$(RepoRoot)README.md" Pack="true" PackagePath="\" />
-    <None Include="$(RepoRoot)assets/ferrum-logo.png" Pack="true" PackagePath="\" />
+    <!-- PackageIcon must match the packed root filename; keep icon at nupkg root. -->
+    <None Include="$(RepoRoot)README.md" Pack="true" PackagePath="" />
+    <None Include="$(RepoRoot)assets/ferrum-logo.png" Pack="true" PackagePath="ferrum-logo.png" />
   </ItemGroup>
 
   <Target Name="PackFerrumNative" BeforeTargets="_GetPackageFiles" DependsOnTargets="BuildFerrumNative">
