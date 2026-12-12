@@ -3,9 +3,11 @@
 .dotnet/
 .nuget/
 
-# Build output
-bin/
-obj/
+# Build output (.NET). Avoid a bare "bin/" — it also matches Rust src/bin/.
+**/bin/
+**/obj/
+!**/src/bin/
+!**/src/bin/**
 artifacts/
 TestResults/
 

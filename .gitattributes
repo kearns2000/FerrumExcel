@@ -1,0 +1,3 @@
+# Keep the native crate visible to Linguist (language bar / stats).
+native/** linguist-detectable=true
+*.rs linguist-language=Rust
