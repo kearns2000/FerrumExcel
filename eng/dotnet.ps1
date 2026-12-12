@@ -2,7 +2,8 @@
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $Dotnet = Join-Path $Root ".dotnet/dotnet"
-if ($IsWindows) { $Dotnet += ".exe" }
+# $IsWindows exists only in PowerShell 6+. Windows PowerShell 5.1 sets OS=Windows_NT.
+if ($IsWindows -or $env:OS -eq "Windows_NT") { $Dotnet += ".exe" }
 $env:DOTNET_ROOT = Join-Path $Root ".dotnet"
 $env:DOTNET_NOLOGO = "1"
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"

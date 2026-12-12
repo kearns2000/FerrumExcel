@@ -9,11 +9,13 @@ public readonly ref struct ExcelRow
 {
     private readonly ref FerrumBatchView _view;
     private readonly int _index;
+    private readonly ScanState _state;
 
-    internal unsafe ExcelRow(ref FerrumBatchView view, int index)
+    internal unsafe ExcelRow(ref FerrumBatchView view, int index, ScanState state)
     {
         _view = ref view;
         _index = index;
+        _state = state;
     }
 
     public int SourceRow
@@ -50,7 +52,17 @@ public readonly ref struct ExcelRow
         return Utf8(cell);
     }
 
-    public string GetString(int column) => Encoding.UTF8.GetString(GetUtf8(column));
+    public string GetString(int column)
+    {
+        var cell = Cell(column);
+        if (cell.Ty != (byte)ExcelCellKind.Text)
+            throw new InvalidOperationException($"Cell is {(ExcelCellKind)cell.Ty}, not text.");
+        var utf8 = Utf8(cell);
+        // reserved0 == 1: reserved1 is the shared-string index. Decode that text once per scan.
+        return cell.Reserved0 == 1
+            ? _state.SharedStrings.Resolve(cell.Reserved1, utf8)
+            : Encoding.UTF8.GetString(utf8);
+    }
 
     public bool GetBoolean(int column)
     {
@@ -89,7 +101,7 @@ public readonly ref struct ExcelRow
             ExcelCellKind.Boolean => new ExcelCellValue(kind, cell.BoolValue != 0, 0, 0, null),
             ExcelCellKind.Int64 => new ExcelCellValue(kind, false, cell.IntValue, cell.IntValue, null),
             ExcelCellKind.Float64 => new ExcelCellValue(kind, false, 0, cell.FloatValue, null),
-            ExcelCellKind.Text => new ExcelCellValue(kind, false, 0, 0, Encoding.UTF8.GetString(Utf8(cell))),
+            ExcelCellKind.Text => new ExcelCellValue(kind, false, 0, 0, GetString(column)),
             _ => throw new InvalidOperationException($"Unknown cell kind {cell.Ty}."),
         };
     }

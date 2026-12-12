@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Ferrum.Excel;
 
 /// <summary>A borrowed batch. Valid only until the callback returns.</summary>
@@ -42,7 +44,7 @@ public readonly ref struct ExcelBatch
                 throw new ArgumentOutOfRangeException(nameof(index));
             unsafe
             {
-                return new ExcelRow(ref _view, index);
+                return new ExcelRow(ref _view, index, _state);
             }
         }
     }
@@ -82,4 +84,32 @@ internal sealed class ScanState(ExcelBatchCallback callback)
     public System.Runtime.ExceptionServices.ExceptionDispatchInfo? Exception { get; set; }
 
     public bool StopRequested { get; set; }
+
+    public SharedStringCache SharedStrings { get; } = new();
+}
+
+/// <summary>
+/// One managed string per shared-string index. A repeated value returns the same instance.
+/// </summary>
+internal sealed class SharedStringCache
+{
+    private string?[] _slots = new string?[16];
+
+    public string Resolve(uint index, ReadOnlySpan<byte> utf8)
+    {
+        if (index < (uint)_slots.Length && _slots[index] is { } hit)
+            return hit;
+        var text = Encoding.UTF8.GetString(utf8);
+        if (index >= 2_000_000)
+            return text;
+        if (index >= (uint)_slots.Length)
+        {
+            var grown = new string?[Math.Max((int)index + 1, _slots.Length * 2)];
+            Array.Copy(_slots, grown, _slots.Length);
+            _slots = grown;
+        }
+
+        _slots[index] = text;
+        return text;
+    }
 }

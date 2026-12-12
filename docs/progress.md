@@ -54,13 +54,14 @@ Streaming still pays worksheet XML parsing and the workbook shared-string table 
 - [x] Verdict recorded in `docs/benchmarks.md`
 - [x] BenchmarkDotNet 0.15.8 in-process, one warmup and one iteration, recorded in `docs/benchmarks.md`
 
-Filtered time target missed (about 584% of ExcelReader.NET). Unfiltered time target missed (about 445% of ExcelReader.NET). Unfiltered peak RSS met (Ferrum about 64.6 MB versus ExcelReader.NET about 80.0 MB). A release profile showed `next_cell` on 4,000,040 cells costs about 937 ms; the scanner was not rewritten off Calamine. The first launch set with an unusable `PeakWorkingSet64` column is `artifacts/benchmarks/release-run1.json`.
+That first measurement missed its time target (filtered about 584% of ExcelReader.NET, unfiltered about 445%). Unfiltered peak RSS met (Ferrum about 64.6 MB versus ExcelReader.NET about 80.0 MB). A release profile showed `next_cell` on 4,000,040 cells costs about 937 ms. The scanner was later rewritten off Calamine. The first launch set with an unusable `PeakWorkingSet64` column is `artifacts/benchmarks/release-run1.json`. The standing result is in `docs/benchmarks.md`: Ferrum is faster on macOS, Windows, and Linux, at 100,000 and 1,000,000 rows, filtered and unfiltered.
 
 ## Stage 5 — Package and CI
 
 - [x] Local prerelease package with `runtimes/{osx-arm64,linux-x64,win-x64}/native/` natives when packed from CI artifacts
 - [x] Clean console app, isolated package cache, no project reference. Printed `10000 policies, 1049500000 cents` from the app directory and from `/tmp`. The in-repo sample printed the same line from `/tmp`.
 - [x] CI + nuget.org trusted publishing: `v0.1.0-alpha.1` published; `v0.1.0-alpha.2` adds PackageIcon/README logo fix and expanded PackageTags.
+- [x] `linux-x64` and `win-x64` were built, tested, and timed locally (Ubuntu 22.04 WSL2 and Windows). Ferrum is faster on both, at both file sizes, filtered and unfiltered.
 
 ## Commands
 
@@ -87,6 +88,10 @@ cargo test --manifest-path native/ferrum_excel/Cargo.toml
 
 xUnit Release: 42 passed. Rust: 16 passed, 1 ignored. No commit/push in this pass.
 
+## Current speed claim
+
+Ferrum is faster on macOS, Windows, and Linux for the policies fixtures at 100,000 and 1,000,000 rows, filtered and unfiltered. macOS is the seven-reader harness. Windows and Linux each beat ExcelReader.NET on every warm sample in all four workloads. Details are in the README and at the top of `docs/benchmarks.md`.
+
 ## Next unfinished task
 
-linux-x64 and win-x64 still need a real CI run (unverified). README and plan docs now state the scoped fastest claim for the osx-arm64 / Apple M2 Ultra harness results above.
+Publish `0.1.0` by pushing tag `v0.1.0` after these changes are on `main`. `0.1.0-alpha.1` and `0.1.0-alpha.2` are already on nuget.org.

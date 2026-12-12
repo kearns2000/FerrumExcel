@@ -45,6 +45,35 @@ fn projects_reordered_columns_and_skips_gaps() {
 }
 
 #[test]
+fn out_of_order_cells_in_a_row_are_still_projected() {
+    let path = write_book(
+        "outoforder",
+        "Data",
+        &[
+            row(
+                1,
+                &[(0, text("Name")), (1, text("Amount")), (2, text("Note"))],
+            ),
+            row(2, &[(2, text("z")), (0, text("a")), (1, num(10))]),
+        ],
+    );
+    let columns = ["Note", "Name", "Amount"];
+    let mut seen = Vec::new();
+    scan_path(path.as_path(), opts("Data", &columns, None), |batch| {
+        for index in 0..batch.source_rows.len() {
+            seen.push((
+                batch.text(batch.cell(index, 0)).unwrap().to_owned(),
+                batch.text(batch.cell(index, 1)).unwrap().to_owned(),
+                batch.cell(index, 2).int_value,
+            ));
+        }
+        0
+    })
+    .unwrap();
+    assert_eq!(seen, vec![("z".to_owned(), "a".to_owned(), 10)]);
+}
+
+#[test]
 fn blank_middle_cell_is_null_and_empty_rows_are_skipped() {
     let path = write_book(
         "sparse",

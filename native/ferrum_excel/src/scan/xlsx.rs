@@ -6,6 +6,8 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use flate2::read::DeflateDecoder;
@@ -17,10 +19,15 @@ use super::{classify_float, malformed, Held, ScanError, ERROR_IO, ERROR_SHEET_NO
 
 const MAX_EXACT_INTEGER_MAGNITUDE: u64 = 1 << 53;
 const INFLATE_CHUNK: usize = 256 * 1024;
-/// Drop consumed prefix once `pos` passes this many bytes (non-quadratic `copy_within`).
+/// Linux compacts less often. Copying the tail every 2 MB showed up on the large sheet.
+/// Windows and macOS keep the 2 MB window.
+#[cfg(target_os = "linux")]
+const COMPACT_THRESHOLD: usize = 8 * 1024 * 1024;
+#[cfg(not(target_os = "linux"))]
 const COMPACT_THRESHOLD: usize = 2 * 1024 * 1024;
 /// Streaming inflate from a length-limited file read (no full compressed Vec) plus
-/// sliding-window compact. Set false only to A/B against one-shot inflate.
+/// sliding-window compact. The next chunk inflates on a side thread while the scan
+/// reads the current one. Set false only to A/B against one-shot inflate.
 const STREAMING_INFLATE: bool = true;
 
 pub(super) enum Value {
@@ -64,6 +71,15 @@ impl StringTable {
             .ok_or_else(|| malformed("shared string span is outside the table"))?;
         std::str::from_utf8(bytes).map_err(|_| malformed("shared string is not UTF-8"))
     }
+
+    fn has_text(&self, index: u32) -> Result<bool, ScanError> {
+        match self.spans.get(index as usize) {
+            Some((_, len)) => Ok(*len > 0),
+            None => Err(malformed(format!(
+                "shared string index {index} is outside the table"
+            ))),
+        }
+    }
 }
 
 enum CellMode {
@@ -72,13 +88,194 @@ enum CellMode {
     TailSkip,
 }
 
+struct FillJob {
+    ptr: *mut u8,
+    len: usize,
+}
+
+// The worker only writes this tail, and only until that read returns.
+unsafe impl Send for FillJob {}
+
+/// Inflates the next chunk into the spare tail of the scan buffer while the scan
+/// thread reads bytes already appended. One read is in flight.
+struct Prefetch {
+    jobs: Option<Sender<FillJob>>,
+    replies: Receiver<std::io::Result<(usize, Duration)>>,
+    handle: Option<JoinHandle<()>>,
+    inflight: bool,
+    start: usize,
+    chunk: usize,
+}
+
+impl Prefetch {
+    fn start(reader: Box<dyn Read + Send>, chunk: usize) -> Result<Self, ScanError> {
+        let (tx, job_rx) = mpsc::channel();
+        let (out_tx, replies) = mpsc::channel();
+        let handle = std::thread::Builder::new()
+            .name("ferrum-inflate".to_owned())
+            .spawn(move || {
+                #[cfg(target_os = "linux")]
+                pin_inflate_thread();
+                inflate_ahead(reader, job_rx, out_tx);
+            })
+            .map_err(|error| malformed(error.to_string()))?;
+        Ok(Self {
+            jobs: Some(tx),
+            replies,
+            handle: Some(handle),
+            inflight: false,
+            start: 0,
+            chunk,
+        })
+    }
+
+    fn begin(&mut self, buf: &mut Vec<u8>) -> Result<(), ScanError> {
+        if self.inflight {
+            return Ok(());
+        }
+        let Some(jobs) = &self.jobs else {
+            return Ok(());
+        };
+        let start = buf.len();
+        let chunk = self.chunk;
+        if buf.capacity() < start + chunk {
+            buf.reserve(chunk);
+        }
+        // The worker writes only this tail. The scan thread stays inside `..start`
+        // and does not reallocate until `finish`.
+        let ptr = unsafe { buf.as_mut_ptr().add(start) };
+        jobs.send(FillJob { ptr, len: chunk })
+            .map_err(|_| malformed("inflate stopped"))?;
+        self.inflight = true;
+        self.start = start;
+        Ok(())
+    }
+
+    fn finish(&mut self, buf: &mut Vec<u8>, inflate: &mut Duration) -> Result<usize, ScanError> {
+        if !self.inflight {
+            return Ok(0);
+        }
+        self.inflight = false;
+        let (n, elapsed) = self
+            .replies
+            .recv()
+            .map_err(|_| malformed("inflate stopped"))?
+            .map_err(|error| malformed(error.to_string()))?;
+        *inflate += elapsed;
+        if n == 0 {
+            self.jobs.take();
+            return Ok(0);
+        }
+        // `read` initialized the first `n` bytes of the tail.
+        unsafe { buf.set_len(self.start + n) };
+        Ok(n)
+    }
+
+    /// Waits for the in-flight chunk, appends it, and starts the next read.
+    /// Returns false at end of input.
+    fn pull(&mut self, buf: &mut Vec<u8>, inflate: &mut Duration) -> Result<bool, ScanError> {
+        if self.jobs.is_none() && !self.inflight {
+            return Ok(false);
+        }
+        if !self.inflight {
+            self.begin(buf)?;
+        }
+        let n = self.finish(buf, inflate)?;
+        if n == 0 {
+            return Ok(false);
+        }
+        self.begin(buf)?;
+        Ok(true)
+    }
+}
+
+impl Drop for Prefetch {
+    fn drop(&mut self) {
+        self.jobs.take();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Run the inflate thread on a different CPU from the caller. A failed call keeps
+/// the process default. This does not change the calling thread's affinity.
+#[cfg(target_os = "linux")]
+fn pin_inflate_thread() {
+    const CPU_SETSIZE: usize = 1024;
+    let ncpu = match std::thread::available_parallelism() {
+        Ok(count) => count.get(),
+        Err(_) => return,
+    };
+    if ncpu <= 1 || ncpu > CPU_SETSIZE {
+        return;
+    }
+    let current = unsafe { sched_getcpu() };
+    if current < 0 {
+        return;
+    }
+    let target = (current as usize + 1) % ncpu;
+    let mut bits = [0usize; CPU_SETSIZE / usize::BITS as usize];
+    let word = target / usize::BITS as usize;
+    let offset = target % usize::BITS as usize;
+    bits[word] |= 1usize << offset;
+    unsafe {
+        let _ = sched_setaffinity(0, std::mem::size_of_val(&bits), bits.as_ptr().cast());
+    }
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+    fn sched_getcpu() -> i32;
+    fn sched_setaffinity(pid: i32, cpusetsize: usize, mask: *const u8) -> i32;
+}
+
+/// 256 KB chunks are faster on the 100k sheet. A sheet of at least 256 MB
+/// uncompressed is faster with 1 MB chunks on Linux, where a wakeup every
+/// 256 KB dominates. Other platforms always use 256 KB.
+fn inflate_chunk(uncompressed: usize) -> usize {
+    #[cfg(target_os = "linux")]
+    if uncompressed >= 256 * 1024 * 1024 {
+        return 1024 * 1024;
+    }
+    let _ = uncompressed;
+    INFLATE_CHUNK
+}
+
+fn inflate_ahead(
+    mut reader: Box<dyn Read + Send>,
+    jobs: Receiver<FillJob>,
+    out: Sender<std::io::Result<(usize, Duration)>>,
+) {
+    while let Ok(job) = jobs.recv() {
+        let started = Instant::now();
+        let read = unsafe { reader.read(std::slice::from_raw_parts_mut(job.ptr, job.len)) };
+        let inflate = started.elapsed();
+        match read {
+            Ok(n) => {
+                if out.send(Ok((n, inflate))).is_err() {
+                    break;
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            Err(error) => {
+                let _ = out.send(Err(error));
+                break;
+            }
+        }
+    }
+}
+
 pub(super) struct Sheet {
     inflate: Duration,
     strings: StringTable,
     date_styles: Vec<bool>,
     pub open: Duration,
+    /// Dropped before `buf` so an in-flight read finishes while the buffer is still alive.
+    prefetch: Option<Prefetch>,
     buf: Vec<u8>,
-    reader: Option<Box<dyn Read + Send>>,
     eof: bool,
     pos: usize,
     row: u32,
@@ -87,6 +284,7 @@ pub(super) struct Sheet {
     end_row: Finder<'static>,
     row_open: Finder<'static>,
     needed_patterns: Vec<(u32, Vec<u8>)>,
+    needed_finders: Vec<Finder<'static>>,
     needed_columns: Vec<u32>,
     pending: Vec<Cell>,
     pending_at: usize,
@@ -158,7 +356,7 @@ impl Sheet {
             None => Vec::new(),
         };
         let mut sheet_entry = zip.by_name(&sheet_target).map_err(malformed)?;
-        let (buf, reader, eof, inflate) = if STREAMING_INFLATE {
+        let (mut buf, mut reader, eof, inflate) = if STREAMING_INFLATE {
             let compression = sheet_entry.compression();
             let compressed_size = sheet_entry.compressed_size();
             let data_start = sheet_entry.data_start();
@@ -185,9 +383,10 @@ impl Sheet {
                     )));
                 }
             };
+            let chunk = inflate_chunk(uncompressed);
             (
-                Vec::with_capacity(INFLATE_CHUNK.min(uncompressed.max(1))),
-                Some(reader),
+                Vec::with_capacity(chunk.min(uncompressed.max(1))),
+                Some(Prefetch::start(reader, chunk)?),
                 false,
                 Duration::ZERO,
             )
@@ -200,14 +399,17 @@ impl Sheet {
             drop(sheet_entry);
             (buf, None, true, inflate_started.elapsed())
         };
+        if let Some(prefetch) = reader.as_mut() {
+            prefetch.begin(&mut buf)?;
+        }
         let open = started.elapsed();
         Ok(Self {
             inflate,
             strings,
             date_styles,
             open,
+            prefetch: reader,
             buf,
-            reader,
             eof,
             pos: 0,
             row: 0,
@@ -216,6 +418,7 @@ impl Sheet {
             end_row: Finder::new("</row>"),
             row_open: Finder::new("<row"),
             needed_patterns: Vec::new(),
+            needed_finders: Vec::new(),
             needed_columns: Vec::new(),
             pending: Vec::new(),
             pending_at: 0,
@@ -254,6 +457,7 @@ impl Sheet {
         self.filter_min = filter_min;
         self.yielded_nonempty = self.row_nonempty;
         self.needed_patterns.clear();
+        self.needed_finders.clear();
         self.needed_columns.clear();
         for (column, slot) in slot_for.iter().copied().enumerate() {
             if slot == sentinel {
@@ -262,6 +466,8 @@ impl Sheet {
             let column = column as u32;
             let mut pattern = b"r=\"".to_vec();
             pattern.extend(column_letters(column));
+            self.needed_finders
+                .push(Finder::new(pattern.as_slice()).into_owned());
             self.needed_patterns.push((column, pattern));
             self.needed_columns.push(column);
         }
@@ -307,7 +513,7 @@ impl Sheet {
                     self.col = 0;
                 }
                 self.pos = end;
-                self.compact_if_needed();
+                self.compact_if_needed()?;
                 continue;
             }
             if tag_is(&self.buf, name_at, b"row") {
@@ -318,14 +524,14 @@ impl Sheet {
                     self.row = row_index(raw)?;
                 }
                 self.pos = end;
-                self.compact_if_needed();
+                self.compact_if_needed()?;
                 continue;
             }
             if tag_is(&self.buf, name_at, b"c") {
                 return self.read_cell(start);
             }
             self.pos = end;
-            self.compact_if_needed();
+            self.compact_if_needed()?;
         }
     }
 
@@ -394,7 +600,7 @@ impl Sheet {
                     self.collect_row(tag_end, slice_end, row)?;
                     self.row = row;
                     self.pos = slice_end + 6;
-                    self.compact_if_needed();
+                    self.compact_if_needed()?;
                     return Ok(true);
                 }
                 (_, Some(close_at)) => {
@@ -403,7 +609,7 @@ impl Sheet {
                     let start = self.pos;
                     self.collect_row(start, slice_end, row)?;
                     self.pos = slice_end + 6;
-                    self.compact_if_needed();
+                    self.compact_if_needed()?;
                     return Ok(true);
                 }
                 (Some(_), None) | (None, None) => {
@@ -429,14 +635,22 @@ impl Sheet {
         let filter_min = self.filter_min;
         let skip_rest = if let Some(filter_column) = filter_column {
             let filter_value = {
-                let slice = &self.buf[start..end];
-                decode_needed_column(
-                    slice,
-                    filter_column,
-                    &self.needed_patterns,
-                    &self.date_styles,
-                    &self.strings,
-                )?
+                let pattern_index = self
+                    .needed_patterns
+                    .iter()
+                    .position(|(column, _)| *column == filter_column);
+                if let Some(pattern_index) = pattern_index {
+                    let slice = &self.buf[start..end];
+                    decode_needed_column(
+                        slice,
+                        &self.needed_finders[pattern_index],
+                        &self.needed_patterns[pattern_index].1,
+                        &self.date_styles,
+                        &self.strings,
+                    )?
+                } else {
+                    None
+                }
             };
             let rejects = filter_rejects(&filter_value, filter_min);
             if let Some(value) = filter_value {
@@ -459,24 +673,7 @@ impl Sheet {
         };
 
         if !skip_rest {
-            let pattern_count = self.needed_patterns.len();
-            for index in 0..pattern_count {
-                let column = self.needed_patterns[index].0;
-                if filter_column.is_some_and(|filter_column| filter_column == column) {
-                    continue;
-                }
-                let value = {
-                    let slice = &self.buf[start..end];
-                    let pattern = &self.needed_patterns[index].1;
-                    let Some(at) = find_cell_ref(slice, pattern) else {
-                        continue;
-                    };
-                    decode_referenced(slice, at, &self.date_styles, &self.strings)?
-                };
-                if !matches!(value, Value::Empty) {
-                    self.found_scratch.push((column, value));
-                }
-            }
+            self.walk_needed(start, end)?;
             if self.found_scratch.is_empty() {
                 other = other_cell_nonempty(&self.buf[start..end], &self.needed_columns)?;
             }
@@ -491,6 +688,37 @@ impl Sheet {
                 column: 0,
                 value: Value::Marked,
             });
+        }
+        Ok(())
+    }
+
+    /// One forward search per requested column. Patterns are left to right, and each
+    /// search resumes after the previous hit. A cell that sits earlier in the row is
+    /// recovered from the prefix. The filter column is already decoded.
+    fn walk_needed(&mut self, start: usize, end: usize) -> Result<(), ScanError> {
+        let filter_column = self.filter_column;
+        let pattern_count = self.needed_patterns.len();
+        let mut cursor = 0usize;
+        for index in 0..pattern_count {
+            let column = self.needed_patterns[index].0;
+            if filter_column.is_some_and(|filter| filter == column) {
+                continue;
+            }
+            let value = {
+                let slice = &self.buf[start..end];
+                let pattern = &self.needed_patterns[index].1;
+                let finder = &self.needed_finders[index];
+                let Some(at) = find_cell_ref_from(finder, slice, pattern, cursor) else {
+                    continue;
+                };
+                if at >= cursor {
+                    cursor = at.saturating_add(pattern.len()).min(slice.len());
+                }
+                decode_referenced(slice, at, &self.date_styles, &self.strings)?
+            };
+            if !matches!(value, Value::Empty) {
+                self.found_scratch.push((column, value));
+            }
         }
         Ok(())
     }
@@ -518,7 +746,7 @@ impl Sheet {
                 } else {
                     self.ensure_cell_body(end)? + 4
                 };
-                self.compact_if_needed();
+                self.compact_if_needed()?;
             }
             return Ok(Some(Cell {
                 row,
@@ -541,7 +769,7 @@ impl Sheet {
                 self.ensure_cell_body(end)? + 4
             };
             self.pos = next;
-            self.compact_if_needed();
+            self.compact_if_needed()?;
             return Ok(Some(Cell {
                 row,
                 column,
@@ -558,7 +786,7 @@ impl Sheet {
         }
         if self_closing {
             self.pos = end;
-            self.compact_if_needed();
+            self.compact_if_needed()?;
             return Ok(Some(Cell {
                 row,
                 column,
@@ -580,7 +808,7 @@ impl Sheet {
             CellMode::TailSkip => Value::Marked,
         };
         self.pos = body_end + 4;
-        self.compact_if_needed();
+        self.compact_if_needed()?;
         if !matches!(value, Value::Empty) {
             self.row_nonempty = true;
         }
@@ -628,7 +856,7 @@ impl Sheet {
             let slice = &self.buf[cursor..];
             if let Some(rel) = self.end_row.find(slice) {
                 self.pos = cursor + rel + 6;
-                self.compact_if_needed();
+                self.compact_if_needed()?;
                 return Ok(());
             }
             if self.eof {
@@ -685,35 +913,48 @@ impl Sheet {
     }
 
     fn pump(&mut self) -> Result<(), ScanError> {
-        let Some(reader) = self.reader.as_mut() else {
+        let Some(mut prefetch) = self.prefetch.take() else {
             self.eof = true;
             return Ok(());
         };
-        let started = Instant::now();
-        let start = self.buf.len();
-        self.buf.resize(start + INFLATE_CHUNK, 0);
-        let read = reader
-            .read(&mut self.buf[start..])
-            .map_err(|error| malformed(error.to_string()))?;
-        self.inflate += started.elapsed();
-        if read == 0 {
-            self.buf.truncate(start);
+        let grew = match prefetch.pull(&mut self.buf, &mut self.inflate) {
+            Ok(grew) => grew,
+            Err(error) => return Err(error),
+        };
+        self.prefetch = Some(prefetch);
+        if !grew {
             self.eof = true;
-            self.reader = None;
-        } else {
-            self.buf.truncate(start + read);
         }
         Ok(())
     }
 
-    fn compact_if_needed(&mut self) {
+    fn compact_if_needed(&mut self) -> Result<(), ScanError> {
         if !STREAMING_INFLATE || self.pos < COMPACT_THRESHOLD {
-            return;
+            return Ok(());
+        }
+        if let Some(mut prefetch) = self.prefetch.take() {
+            if prefetch.inflight {
+                let n = match prefetch.finish(&mut self.buf, &mut self.inflate) {
+                    Ok(n) => n,
+                    Err(error) => return Err(error),
+                };
+                if n == 0 {
+                    self.eof = true;
+                }
+            }
+            self.prefetch = Some(prefetch);
         }
         let remain = self.buf.len() - self.pos;
         self.buf.copy_within(self.pos.., 0);
         self.buf.truncate(remain);
         self.pos = 0;
+        if !self.eof {
+            if let Some(mut prefetch) = self.prefetch.take() {
+                prefetch.begin(&mut self.buf)?;
+                self.prefetch = Some(prefetch);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -811,10 +1052,10 @@ fn shared_value(body: &[u8], strings: &StringTable, decode: bool) -> Result<Valu
         return Ok(Value::Empty);
     }
     let index = parse_u32(raw).ok_or_else(|| malformed("shared string index"))?;
-    let text = strings.get(index)?;
-    if text.is_empty() {
-        Ok(Value::Empty)
-    } else if decode {
+    if !strings.has_text(index)? {
+        return Ok(Value::Empty);
+    }
+    if decode {
         Ok(Value::Shared(index))
     } else {
         Ok(Value::Marked)
@@ -1271,9 +1512,20 @@ fn column_letters(column: u32) -> Vec<u8> {
     letters
 }
 
-fn find_cell_ref(slice: &[u8], pattern: &[u8]) -> Option<usize> {
+fn find_cell_ref_from(finder: &Finder, slice: &[u8], pattern: &[u8], from: usize) -> Option<usize> {
+    let from = from.min(slice.len());
+    if let Some(relative) = find_cell_ref_with(finder, &slice[from..], pattern) {
+        return Some(from + relative);
+    }
+    if from == 0 {
+        return None;
+    }
+    find_cell_ref_with(finder, &slice[..from], pattern)
+}
+
+fn find_cell_ref_with(finder: &Finder, slice: &[u8], pattern: &[u8]) -> Option<usize> {
     let mut from = 0;
-    while let Some(rel) = memchr::memmem::find(&slice[from..], pattern) {
+    while let Some(rel) = finder.find(&slice[from..]) {
         let at = from + rel;
         let after = at + pattern.len();
         if slice.get(after).is_some_and(|byte| byte.is_ascii_digit()) && cell_tag_at(slice, at) {
@@ -1286,18 +1538,12 @@ fn find_cell_ref(slice: &[u8], pattern: &[u8]) -> Option<usize> {
 
 fn decode_needed_column(
     slice: &[u8],
-    column: u32,
-    needed_patterns: &[(u32, Vec<u8>)],
+    finder: &Finder,
+    pattern: &[u8],
     date_styles: &[bool],
     strings: &StringTable,
 ) -> Result<Option<Value>, ScanError> {
-    let Some((_, pattern)) = needed_patterns
-        .iter()
-        .find(|(candidate, _)| *candidate == column)
-    else {
-        return Ok(None);
-    };
-    let Some(at) = find_cell_ref(slice, pattern) else {
+    let Some(at) = find_cell_ref_with(finder, slice, pattern) else {
         return Ok(None);
     };
     Ok(Some(decode_referenced(slice, at, date_styles, strings)?))
@@ -1329,6 +1575,9 @@ fn decode_referenced(
     date_styles: &[bool],
     strings: &StringTable,
 ) -> Result<Value, ScanError> {
+    if let Some(value) = decode_plain_value(slice, ref_at, strings)? {
+        return Ok(value);
+    }
     let mut tag_start = ref_at;
     while tag_start > 0 && slice[tag_start] != b'<' {
         tag_start -= 1;
@@ -1341,6 +1590,95 @@ fn decode_referenced(
     let ty = cell_type(attr(&slice[tag_start..open_end], b"t"));
     let style = attr(&slice[tag_start..open_end], b"s").and_then(parse_u32);
     interpret(&slice[open_end..close], ty, style, date_styles, strings)
+}
+
+/// `<c r="A1" t="s"><v>12</v></c>` and `<c r="A1"><v>12</v></c>`.
+/// Styled, formula, inline, and other cells return None so the general parser runs.
+fn decode_plain_value(
+    slice: &[u8],
+    ref_at: usize,
+    strings: &StringTable,
+) -> Result<Option<Value>, ScanError> {
+    if ref_at < 3 || slice.get(ref_at - 3..ref_at) != Some(b"<c ".as_slice()) {
+        return Ok(None);
+    }
+    let mut i = ref_at + 3;
+    if slice.get(i).is_none_or(|byte| !byte.is_ascii_alphabetic()) {
+        return Ok(None);
+    }
+    i += 1;
+    while slice.get(i).is_some_and(u8::is_ascii_alphabetic) {
+        i += 1;
+    }
+    if slice.get(i).is_none_or(|byte| !byte.is_ascii_digit()) {
+        return Ok(None);
+    }
+    while slice.get(i).is_some_and(u8::is_ascii_digit) {
+        i += 1;
+    }
+    if slice.get(i) != Some(&b'"') {
+        return Ok(None);
+    }
+    i += 1;
+    let ty = if slice
+        .get(i..)
+        .is_some_and(|rest| rest.starts_with(b" t=\"s\""))
+    {
+        i += 6;
+        CellType::Shared
+    } else if slice
+        .get(i..)
+        .is_some_and(|rest| rest.starts_with(b" t=\"n\""))
+    {
+        i += 6;
+        CellType::Number
+    } else if slice.get(i) == Some(&b'>') {
+        CellType::None
+    } else {
+        return Ok(None);
+    };
+    if slice.get(i) != Some(&b'>') {
+        return Ok(None);
+    }
+    i += 1;
+    let Some(raw) = slice.get(i..).and_then(|body| body.strip_prefix(b"<v>")) else {
+        return Ok(None);
+    };
+    let window = &raw[..raw.len().min(128)];
+    let Some(end) = memchr::memchr(b'<', window) else {
+        return Ok(None);
+    };
+    if !window[end..].starts_with(b"</v>") {
+        return Ok(None);
+    }
+    let mut rest = &raw[end + 4..];
+    while rest.first().is_some_and(u8::is_ascii_whitespace) {
+        rest = &rest[1..];
+    }
+    if !rest.starts_with(b"</c") {
+        return Ok(None);
+    }
+    let text = &window[..end];
+    match ty {
+        CellType::Shared => {
+            let index = parse_u32(text).ok_or_else(|| malformed("shared string index"))?;
+            if !strings.has_text(index)? {
+                return Ok(Some(Value::Empty));
+            }
+            Ok(Some(Value::Shared(index)))
+        }
+        CellType::Number | CellType::None => {
+            let trimmed = trim_ascii(text);
+            if trimmed.is_empty() {
+                return Ok(Some(Value::Empty));
+            }
+            match number_value(trimmed) {
+                Value::BadNumber if ty == CellType::None => Ok(None),
+                other => Ok(Some(other)),
+            }
+        }
+        _ => Ok(None),
+    }
 }
 
 fn other_cell_nonempty(slice: &[u8], needed: &[u32]) -> Result<bool, ScanError> {

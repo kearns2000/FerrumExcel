@@ -142,6 +142,8 @@ struct BatchBuf {
     source_rows: Vec<u32>,
     cells: Vec<FerrumCell>,
     utf8: Vec<u8>,
+    /// Offset of a shared string already copied into `utf8`, indexed by shared-string id.
+    shared_at: Vec<Option<(u32, u32)>>,
     column_count: usize,
     bytes: u64,
 }
@@ -153,6 +155,7 @@ impl BatchBuf {
             source_rows: Vec::with_capacity(rows),
             cells: Vec::with_capacity(rows.saturating_mul(column_count)),
             utf8: Vec::with_capacity(64 * 1024),
+            shared_at: Vec::new(),
             column_count,
             bytes: 0,
         }
@@ -169,8 +172,23 @@ impl BatchBuf {
     fn clear(&mut self) {
         self.source_rows.clear();
         self.cells.clear();
-        self.utf8.clear();
+        // Keep utf8 and shared_at. A repeated shared string is copied once per scan.
         self.bytes = 0;
+    }
+
+    fn shared_span(&self, index: u32) -> Option<(u32, u32)> {
+        self.shared_at.get(index as usize).copied().flatten()
+    }
+
+    fn remember_shared(&mut self, index: u32, start: u32, len: u32) {
+        let slot = index as usize;
+        if slot >= 2_000_000 {
+            return;
+        }
+        if self.shared_at.len() <= slot {
+            self.shared_at.resize(slot + 1, None);
+        }
+        self.shared_at[slot] = Some((start, len));
     }
 
     fn view(&self) -> PreparedBatch<'_> {
@@ -217,13 +235,12 @@ pub fn scan_path(
     let mut current_row: Option<u32> = None;
     let mut nonempty = false;
     let mut cells_since_cancel = 0u32;
+    // One clock for the read loop. Per-cell Instant::now is QueryPerformanceCounter on
+    // Windows and was a large part of the measured scan.
+    let scan_started = Instant::now();
 
     loop {
-        let read_start = Instant::now();
         let record = sheet.next_cell()?;
-        timings.scan += read_start.elapsed();
-        // Streaming inflate accumulates inside Sheet::pump; sync so inflate_us is non-zero.
-        timings.inflate = sheet.inflate_time();
         let Some(record) = record else {
             if !headers_ready {
                 resolve_headers(&options, &header_columns)?;
@@ -242,16 +259,10 @@ pub fn scan_path(
                     projected,
                 )?;
                 if done {
-                    return Ok(ScanSummary {
-                        outcome: Outcome::EarlyExit,
-                        timings,
-                    });
+                    return finish_scan(timings, scan_started, &sheet, Outcome::EarlyExit);
                 }
                 if cancelled(options.cancel) {
-                    return Ok(ScanSummary {
-                        outcome: Outcome::Cancelled,
-                        timings,
-                    });
+                    return finish_scan(timings, scan_started, &sheet, Outcome::Cancelled);
                 }
             }
             break;
@@ -294,22 +305,13 @@ pub fn scan_path(
                     projected,
                 )?;
                 if done {
-                    return Ok(ScanSummary {
-                        outcome: Outcome::EarlyExit,
-                        timings,
-                    });
+                    return finish_scan(timings, scan_started, &sheet, Outcome::EarlyExit);
                 }
                 if cancelled(options.cancel) {
-                    return Ok(ScanSummary {
-                        outcome: Outcome::Cancelled,
-                        timings,
-                    });
+                    return finish_scan(timings, scan_started, &sheet, Outcome::Cancelled);
                 }
             } else if cancelled(options.cancel) {
-                return Ok(ScanSummary {
-                    outcome: Outcome::Cancelled,
-                    timings,
-                });
+                return finish_scan(timings, scan_started, &sheet, Outcome::Cancelled);
             }
             reset_slots(&mut slots);
             nonempty = false;
@@ -321,10 +323,7 @@ pub fn scan_path(
         if cells_since_cancel >= 256 {
             cells_since_cancel = 0;
             if cancelled(options.cancel) {
-                return Ok(ScanSummary {
-                    outcome: Outcome::Cancelled,
-                    timings,
-                });
+                return finish_scan(timings, scan_started, &sheet, Outcome::Cancelled);
             }
         }
 
@@ -383,22 +382,24 @@ pub fn scan_path(
     }
 
     if emit(&mut batch, &mut timings, &mut on_batch)? {
-        return Ok(ScanSummary {
-            outcome: Outcome::EarlyExit,
-            timings,
-        });
+        return finish_scan(timings, scan_started, &sheet, Outcome::EarlyExit);
     }
     if cancelled(options.cancel) {
-        return Ok(ScanSummary {
-            outcome: Outcome::Cancelled,
-            timings,
-        });
+        return finish_scan(timings, scan_started, &sheet, Outcome::Cancelled);
     }
 
-    Ok(ScanSummary {
-        outcome: Outcome::Completed,
-        timings,
-    })
+    finish_scan(timings, scan_started, &sheet, Outcome::Completed)
+}
+
+fn finish_scan(
+    mut timings: Timings,
+    scan_started: Instant,
+    sheet: &xlsx::Sheet,
+    outcome: Outcome,
+) -> Result<ScanSummary, ScanError> {
+    timings.scan += scan_started.elapsed();
+    timings.inflate = sheet.inflate_time();
+    Ok(ScanSummary { outcome, timings })
 }
 
 struct Resolved {
@@ -566,13 +567,11 @@ fn finish_row(
         return Ok(true);
     }
 
-    let prep = Instant::now();
     push_row(batch, strings, source_row, &slots[..projected])?;
     batch.bytes = batch
         .bytes
         .checked_add(row_bytes)
         .ok_or_else(|| ScanError::new(ERROR_INVALID_SETTINGS, "batch size overflow"))?;
-    timings.batch_prep += prep.elapsed();
     timings.accepted_rows += 1;
     Ok(false)
 }
@@ -630,16 +629,25 @@ fn push_row(
                 cell.float_value = *value;
             }
             Held::Shared(index) => {
-                let bytes = strings.get(*index)?.as_bytes();
-                let start = u32::try_from(batch.utf8.len())
-                    .map_err(|_| ScanError::new(ERROR_OVERSIZED_ROW, "batch text exceeds 4 GiB"))?;
-                let len = u32::try_from(bytes.len()).map_err(|_| {
-                    ScanError::new(ERROR_OVERSIZED_ROW, "a text cell exceeds 4 GiB")
-                })?;
-                batch.utf8.extend_from_slice(bytes);
+                let (start, len) = if let Some(found) = batch.shared_span(*index) {
+                    found
+                } else {
+                    let bytes = strings.get(*index)?.as_bytes();
+                    let start = u32::try_from(batch.utf8.len()).map_err(|_| {
+                        ScanError::new(ERROR_OVERSIZED_ROW, "batch text exceeds 4 GiB")
+                    })?;
+                    let len = u32::try_from(bytes.len()).map_err(|_| {
+                        ScanError::new(ERROR_OVERSIZED_ROW, "a text cell exceeds 4 GiB")
+                    })?;
+                    batch.utf8.extend_from_slice(bytes);
+                    batch.remember_shared(*index, start, len);
+                    (start, len)
+                };
                 cell.ty = CELL_STRING;
                 cell.str_offset = start;
                 cell.str_len = len;
+                cell.reserved0 = 1;
+                cell.reserved1 = *index;
             }
             Held::Owned(text) => {
                 let bytes = text.as_bytes();

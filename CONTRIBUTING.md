@@ -11,7 +11,7 @@ Thanks for your interest in contributing. By participating, you agree to follow 
   ```
 
 - **Rust** with Cargo (development here used Rust 1.92 on `aarch64-apple-darwin`). The native crate lives in `native/ferrum_excel`.
-- A **64-bit** process. The local NuGet package built in this environment contains **`osx-arm64` only**. `linux-x64` and `win-x64` were not built or verified here.
+- A **64-bit** process. Native libraries have been built, tested, and timed for `osx-arm64`, `win-x64`, and `linux-x64`. Ferrum is faster on all three for the 100,000-row and 1,000,000-row policies files, filtered and unfiltered. A single nupkg containing all three RIDs was not assembled here.
 
 ## Build and test
 
