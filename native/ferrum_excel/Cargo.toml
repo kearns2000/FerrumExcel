@@ -1,0 +1,33 @@
+[package]
+name = "ferrum_excel"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+license = "MIT"
+description = "Streaming filtered xlsx scans shared by the Ferrum.Excel CLI and C ABI"
+publish = false
+
+[lib]
+name = "ferrum_excel"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "ferrum-excel"
+path = "src/bin/ferrum-excel.rs"
+
+[dependencies]
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
+memchr = "=2.8.4"
+zip = { version = "=2.4.2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+zip = "=2.4.2"
+
+[profile.release]
+panic = "unwind"
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+
+[profile.dev]
+panic = "unwind"

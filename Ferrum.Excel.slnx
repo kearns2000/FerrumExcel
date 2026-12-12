@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/Ferrum.Excel.Benchmarks/Ferrum.Excel.Benchmarks.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Ferrum.Excel.Sample/Ferrum.Excel.Sample.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Ferrum.Excel.Comparisons/Ferrum.Excel.Comparisons.csproj" />
+    <Project Path="src/Ferrum.Excel/Ferrum.Excel.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Ferrum.Excel.Tests/Ferrum.Excel.Tests.csproj" />
+  </Folder>
+</Solution>

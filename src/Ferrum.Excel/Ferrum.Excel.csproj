@@ -1,0 +1,79 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Ferrum.Excel</RootNamespace>
+    <AssemblyName>Ferrum.Excel</AssemblyName>
+    <IsPackable>true</IsPackable>
+    <Version>0.1.0-alpha.1</Version>
+    <PackageId>Ferrum.Excel</PackageId>
+    <Authors>Ferrum</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <Description>Filtered streaming reads of one worksheet from a local xlsx file.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <FerrumOs Condition="$([MSBuild]::IsOSPlatform('Windows'))">win</FerrumOs>
+    <FerrumOs Condition="$([MSBuild]::IsOSPlatform('OSX'))">osx</FerrumOs>
+    <FerrumOs Condition="$([MSBuild]::IsOSPlatform('Linux'))">linux</FerrumOs>
+    <FerrumArch>$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)</FerrumArch>
+    <FerrumArchRid Condition="'$(FerrumArch)' == 'X64'">x64</FerrumArchRid>
+    <FerrumArchRid Condition="'$(FerrumArch)' == 'Arm64'">arm64</FerrumArchRid>
+    <FerrumArchRid Condition="'$(FerrumArch)' == 'X86'">x86</FerrumArchRid>
+    <FerrumArchRid Condition="'$(FerrumArch)' == 'Arm'">arm</FerrumArchRid>
+    <FerrumRid>$(FerrumOs)-$(FerrumArchRid)</FerrumRid>
+    <FerrumLibPrefix Condition="'$(FerrumOs)' != 'win'">lib</FerrumLibPrefix>
+    <FerrumLibExt Condition="'$(FerrumOs)' == 'win'">dll</FerrumLibExt>
+    <FerrumLibExt Condition="'$(FerrumOs)' == 'osx'">dylib</FerrumLibExt>
+    <FerrumLibExt Condition="'$(FerrumOs)' == 'linux'">so</FerrumLibExt>
+    <FerrumLibName>$(FerrumLibPrefix)ferrum_excel.$(FerrumLibExt)</FerrumLibName>
+    <FerrumCargoDir>$(RepoRoot)artifacts/cargo/</FerrumCargoDir>
+    <FerrumNativeLib>$(RepoRoot)artifacts/native/$(FerrumRid)/$(FerrumLibName)</FerrumNativeLib>
+    <FerrumCargoLib>$(FerrumCargoDir)release/$(FerrumLibName)</FerrumCargoLib>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FerrumNativeInput Include="$(RepoRoot)native/ferrum_excel/src/**/*.rs" />
+    <FerrumNativeInput Include="$(RepoRoot)native/ferrum_excel/Cargo.toml" />
+    <FerrumNativeInput Include="$(RepoRoot)native/ferrum_excel/Cargo.lock" />
+  </ItemGroup>
+
+  <Target Name="BuildFerrumNative" Inputs="@(FerrumNativeInput)" Outputs="$(FerrumNativeLib)" Condition="'$(FerrumSkipNativeBuild)' != 'true'">
+    <Error Text="Ferrum.Excel could not determine the host RID." Condition="'$(FerrumArchRid)' == ''" />
+    <MakeDir Directories="$(FerrumCargoDir);$(RepoRoot)artifacts/native/$(FerrumRid)/" />
+    <Exec
+      Command="cargo build --release --locked --manifest-path &quot;$(RepoRoot)native/ferrum_excel/Cargo.toml&quot;"
+      EnvironmentVariables="CARGO_TARGET_DIR=$(FerrumCargoDir)"
+      WorkingDirectory="$(RepoRoot)native/ferrum_excel" />
+    <Copy SourceFiles="$(FerrumCargoLib)" DestinationFiles="$(FerrumNativeLib)" />
+  </Target>
+
+  <Target Name="IncludeFerrumNative" BeforeTargets="AssignTargetPaths;GetCopyToOutputDirectoryItems" DependsOnTargets="BuildFerrumNative">
+    <Copy SourceFiles="$(FerrumNativeLib)" DestinationFiles="$(IntermediateOutputPath)ferrum-native/$(FerrumLibName)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(FerrumNativeLib)" DestinationFiles="$(IntermediateOutputPath)ferrum-native/runtimes/$(FerrumRid)/native/$(FerrumLibName)" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <Content Include="$(IntermediateOutputPath)ferrum-native/$(FerrumLibName)">
+        <Link>$(FerrumLibName)</Link>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <TargetPath>$(FerrumLibName)</TargetPath>
+        <Pack>false</Pack>
+      </Content>
+      <Content Include="$(IntermediateOutputPath)ferrum-native/runtimes/$(FerrumRid)/native/$(FerrumLibName)">
+        <Link>runtimes/$(FerrumRid)/native/$(FerrumLibName)</Link>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <TargetPath>runtimes/$(FerrumRid)/native/$(FerrumLibName)</TargetPath>
+        <Pack>false</Pack>
+      </Content>
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <None Include="$(RepoRoot)README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <Target Name="PackFerrumNative" BeforeTargets="_GetPackageFiles" DependsOnTargets="BuildFerrumNative">
+    <ItemGroup>
+      <_FerrumPackedNative Include="$(RepoRoot)artifacts/native/*/*ferrum_excel*" />
+    </ItemGroup>
+    <ItemGroup>
+      <None Include="@(_FerrumPackedNative)" Pack="true" PackagePath="runtimes/%(RecursiveDir)native/%(Filename)%(Extension)" />
+    </ItemGroup>
+  </Target>
+</Project>

@@ -1,0 +1,113 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.rid }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            rid: osx-arm64
+          - os: ubuntu-24.04
+            rid: linux-x64
+          - os: windows-2022
+            rid: win-x64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.101
+      - name: Test Rust
+        working-directory: native/ferrum_excel
+        run: cargo test --release --locked
+      - name: Test .NET
+        run: dotnet test Ferrum.Excel.slnx -c Release
+      - name: Upload native binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.rid }}
+          path: artifacts/native/${{ matrix.rid }}
+          if-no-files-found: error
+
+  package:
+    name: package
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.101
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: native-artifacts
+      - name: Lay out runtimes
+        shell: bash
+        run: |
+          set -euo pipefail
+          for rid in osx-arm64 linux-x64 win-x64; do
+            mkdir -p "artifacts/native/${rid}"
+            cp -a "native-artifacts/native-${rid}/." "artifacts/native/${rid}/"
+          done
+      - name: Pack without publishing
+        run: dotnet pack src/Ferrum.Excel/Ferrum.Excel.csproj -c Release -o artifacts/packages /p:FerrumSkipNativeBuild=true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nupkg
+          path: artifacts/packages/*.nupkg
+          if-no-files-found: error
+
+  smoke:
+    name: smoke-${{ matrix.rid }}
+    needs: package
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            rid: osx-arm64
+          - os: ubuntu-24.04
+            rid: linux-x64
+          - os: windows-2022
+            rid: win-x64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.101
+      - uses: actions/download-artifact@v4
+        with:
+          name: nupkg
+          path: artifacts/packages
+      - name: Smoke the package
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --project benchmarks/Ferrum.Excel.Benchmarks -c Release -- --rows 1000 --write-only
+          file="$(find "${TMPDIR:-/tmp}" -name 'ferrum-smoke-1000.xlsx' | head -n 1)"
+          work="$(mktemp -d)"
+          cache="$(mktemp -d)"
+          export NUGET_PACKAGES="$cache"
+          dotnet new nugetconfig --output "$work" --force
+          dotnet nuget add source "$(pwd)/artifacts/packages" --name local --configfile "$work/nuget.config"
+          dotnet new console --framework net11.0 --output "$work/app" --force
+          dotnet add "$work/app/app.csproj" package Ferrum.Excel --version 0.1.0-alpha.1 --source "$(pwd)/artifacts/packages"
+          printf '%s\n' 'using Ferrum.Excel;' 'if (args.Length != 1) return 2;' 'long count = 0;' 'Excel.Scan(args[0], "Policies", ["PolicyId"], batch => { foreach (var row in batch) count++; });' 'Console.WriteLine(count);' 'return 0;' > "$work/app/Program.cs"
+          dotnet run --project "$work/app" -c Release -- "$file" > "$work/out.txt"
+          grep -q '^1000$' "$work/out.txt"
+          (cd /tmp && dotnet run --project "$work/app" -c Release -- "$file" > "$work/out2.txt")
+          grep -q '^1000$' "$work/out2.txt"
+
+# Publication to a feed is intentionally absent.

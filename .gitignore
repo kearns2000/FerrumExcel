@@ -1,0 +1,26 @@
+# Local toolchain and package caches. The .NET 11 SDK is installed here
+# so the repo does not depend on a machine-wide SDK.
+.dotnet/
+.nuget/
+
+# Build output
+bin/
+obj/
+artifacts/
+TestResults/
+
+# Generated workbooks and benchmark runs
+*.xlsx
+*.xls
+*.xlsm
+BenchmarkDotNet.Artifacts/
+
+# Rust
+native/ferrum_excel/target/
+
+# IDE
+.vs/
+.idea/
+*.user
+*.suo
+.DS_Store

@@ -1,0 +1,15 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Ferrum.Excel.Comparisons</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <Description>Fixture writer and managed Excel reader adapters. Not part of the shipping package.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ClosedXML" />
+    <PackageReference Include="ExcelDataReader" />
+    <PackageReference Include="ExcelReader.NET" />
+    <PackageReference Include="Hypaxel" />
+    <PackageReference Include="Sylvan.Data.Excel" />
+    <PackageReference Include="XLSight" />
+  </ItemGroup>
+</Project>
