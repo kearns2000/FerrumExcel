@@ -95,19 +95,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dotnet run --project benchmarks/Ferrum.Excel.Benchmarks -c Release -- --rows 1000 --write-only
-          file="$(find "${TMPDIR:-/tmp}" -name 'ferrum-smoke-1000.xlsx' | head -n 1)"
+          smoke_log="$(mktemp)"
+          dotnet run --project benchmarks/Ferrum.Excel.Benchmarks -c Release -- --rows 1000 --write-only | tee "$smoke_log"
+          file="$(sed -n 's/^Writing [0-9]* rows to //p' "$smoke_log" | tail -n 1)"
+          test -n "$file"
+          packages="$(pwd)/artifacts/packages"
           work="$(mktemp -d)"
           cache="$(mktemp -d)"
+          other="$(mktemp -d)"
+          if command -v cygpath >/dev/null 2>&1; then
+            file_bash="$(cygpath -u "$file")"
+            packages_nuget="$(cygpath -w "$packages")"
+          else
+            file_bash="$file"
+            packages_nuget="$packages"
+          fi
+          test -f "$file_bash"
           export NUGET_PACKAGES="$cache"
           dotnet new nugetconfig --output "$work" --force
-          dotnet nuget add source "$(pwd)/artifacts/packages" --name local --configfile "$work/nuget.config"
+          dotnet nuget add source "$packages_nuget" --name local --configfile "$work/nuget.config"
           dotnet new console --framework net11.0 --output "$work/app" --force
-          dotnet add "$work/app/app.csproj" package Ferrum.Excel --version 0.1.0-alpha.1 --source "$(pwd)/artifacts/packages"
+          dotnet add "$work/app/app.csproj" package Ferrum.Excel --version 0.1.0-alpha.1 --source "$packages_nuget"
           printf '%s\n' 'using Ferrum.Excel;' 'if (args.Length != 1) return 2;' 'long count = 0;' 'Excel.Scan(args[0], "Policies", ["PolicyId"], batch => { foreach (var row in batch) count++; });' 'Console.WriteLine(count);' 'return 0;' > "$work/app/Program.cs"
-          dotnet run --project "$work/app" -c Release -- "$file" > "$work/out.txt"
+          dotnet run --project "$work/app" -c Release -- "$file_bash" > "$work/out.txt"
           grep -q '^1000$' "$work/out.txt"
-          (cd /tmp && dotnet run --project "$work/app" -c Release -- "$file" > "$work/out2.txt")
+          (cd "$other" && dotnet run --project "$work/app" -c Release -- "$file_bash" > "$work/out2.txt")
           grep -q '^1000$' "$work/out2.txt"
 
 # Publication to a feed is intentionally absent.
