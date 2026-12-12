@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/ferrum-logo.png" alt="Ferrum" width="128" />
+</p>
+
 # Ferrum.Excel
 
 [![CI](https://github.com/kearns2000/FerrumExcel/actions/workflows/ci.yml/badge.svg)](https://github.com/kearns2000/FerrumExcel/actions/workflows/ci.yml)
@@ -135,7 +139,9 @@ Every Ferrum warm sample beat every ExcelReader.NET, Hypaxel, and XLSight warm s
 Raw JSONL:
 
 - `artifacts/benchmarks/100k-file-take-20261212-180317.jsonl`
+- `artifacts/benchmarks/100k-slow-readers-20261212-182850.jsonl`
 - `artifacts/benchmarks/1m-file-take-20261212-175857.jsonl`
+- `artifacts/benchmarks/1m-slow-readers-20261212-183049.jsonl`
 - `artifacts/benchmarks/1m-comparison-20261212-143837.jsonl` (earlier full 7-reader single launch)
 - Additional history in `docs/benchmarks.md` and `artifacts/benchmarks/release.json`
 
@@ -143,7 +149,7 @@ Raw JSONL:
 
 Fixture: `policies-100000.xlsx`. Checksums: filtered `2334034112742080765` (10,000 accepted), unfiltered `11234747856755406728` (100,000 accepted).
 
-Ferrum / ExcelReader.NET / Hypaxel / XLSight rows are from the 3-launch File+Take remmeasure (`100k-file-take-20261212-180317.jsonl`). Sylvan.Data.Excel / ExcelDataReader / ClosedXML were skipped in that remmeasure (far slower); their warm median and peak RSS below are the measured numbers from the earlier full release harness (`release.json` / `docs/benchmarks.md`, 5 launches, 2026-12-12 12:15 UTC), labeled **not rerun**.
+Ferrum / ExcelReader.NET / Hypaxel / XLSight rows are from the 3-launch File+Take remmeasure (`100k-file-take-20261212-180317.jsonl`). Sylvan.Data.Excel / ExcelDataReader / ClosedXML rows are from a matching 3-launch File+Take remmeasure (`100k-slow-readers-20261212-182850.jsonl`).
 
 **Filtered** (`PremiumCents ≥ 100_000`):
 
@@ -153,9 +159,9 @@ Ferrum / ExcelReader.NET / Hypaxel / XLSight rows are from the 3-launch File+Tak
 | ExcelReader.NET | 169.8…197.7 | 172.4 | 61.5 |
 | XLSight | 249.0…250.6 | 250.1 | 76.2 |
 | Hypaxel | 271.4…278.6 | 278.4 | 63.2 |
-| Sylvan.Data.Excel | not rerun (from release.json) | 680 | 88 |
-| ExcelDataReader | not rerun (from release.json) | 1632 | 94 |
-| ClosedXML | not rerun (from release.json) | 5144 | 455 |
+| Sylvan.Data.Excel | 683.5…699.0 | 690.2 | 88.2 |
+| ExcelDataReader | 1636.6…1645.3 | 1644.7 | 94.3 |
+| ClosedXML | 5235.5…5313.7 | 5292.1 | 461.4 |
 
 **Unfiltered:**
 
@@ -165,17 +171,17 @@ Ferrum / ExcelReader.NET / Hypaxel / XLSight rows are from the 3-launch File+Tak
 | ExcelReader.NET | 234.4…236.1 | 234.6 | 76.5 |
 | XLSight | 257.2…310.3 | 258.1 | 88.0 |
 | Hypaxel | 280.9…288.4 | 288.4 | 70.5 |
-| Sylvan.Data.Excel | not rerun (from release.json) | 698 | 97 |
-| ExcelDataReader | not rerun (from release.json) | 1633 | 94 |
-| ClosedXML | not rerun (from release.json) | 5091 | 460 |
+| Sylvan.Data.Excel | 704.9…723.1 | 717.4 | 96.5 |
+| ExcelDataReader | 1645.2…1661.8 | 1652.6 | 94.1 |
+| ClosedXML | 5163.8…5317.8 | 5194.6 | 453.9 |
 
-Summary: Ferrum warm ≈ **120 ms** filtered / **166–170 ms** unfiltered, RSS ≈ **55 / 62 MiB**. Closest ExcelReader.NET warm ≈ **170 ms** filtered / **234 ms** unfiltered. Every Ferrum warm sample won versus ExcelReader.NET, Hypaxel, and XLSight; Sylvan / ExcelDataReader / ClosedXML remain far slower on the earlier full-run medians.
+Summary: Ferrum warm ≈ **120 ms** filtered / **166–170 ms** unfiltered, RSS ≈ **55 / 62 MiB**. Closest ExcelReader.NET warm ≈ **170 ms** filtered / **234 ms** unfiltered. Every Ferrum warm sample won versus ExcelReader.NET, Hypaxel, and XLSight; Sylvan / ExcelDataReader / ClosedXML remain far slower (~0.69 / ~1.64 / ~5.2–5.3 s warm).
 
 ### 1M — File+Take (3 launches)
 
 Fixture: `policies-1000000.xlsx`. Checksums: filtered `1205522179955032949` (100,000 accepted), unfiltered `13148508447580155126` (1,000,000 accepted).
 
-Ferrum / ExcelReader.NET / Hypaxel / XLSight rows are from the 3-launch File+Take remmeasure (`1m-file-take-20261212-175857.jsonl`). Sylvan.Data.Excel / ExcelDataReader / ClosedXML were skipped in that remmeasure; their warm times and peak RSS below are the measured numbers from the earlier full 7-reader single launch (`1m-comparison-20261212-143837.jsonl`), labeled **not rerun**. (That earlier launch’s Ferrum peak RSS was higher ~285 MiB because it sits outside the File+Take peak-memory path used for the primary Ferrum / ER.NET / Hypaxel / XLSight rows.)
+Ferrum / ExcelReader.NET / Hypaxel / XLSight rows are from the 3-launch File+Take remmeasure (`1m-file-take-20261212-175857.jsonl`). Sylvan.Data.Excel / ExcelDataReader / ClosedXML rows are from a matching 3-launch File+Take remmeasure (`1m-slow-readers-20261212-183049.jsonl`).
 
 **Filtered:**
 
@@ -185,9 +191,9 @@ Ferrum / ExcelReader.NET / Hypaxel / XLSight rows are from the 3-launch File+Tak
 | ExcelReader.NET | 1481.8…1547.9 | 1510.0 | 103.4 |
 | Hypaxel | 2502.0…2631.7 | 2509.5 | 175.8 |
 | XLSight | 2606.2…2726.3 | 2625.7 | 117.9 |
-| Sylvan.Data.Excel | not rerun (from 1m-comparison single launch) | 6968 (~7 s) | 187 |
-| ExcelDataReader | not rerun (from 1m-comparison single launch) | 17311 (~17 s) | 170 |
-| ClosedXML | not rerun (from 1m-comparison single launch) | 57622 (~58 s) | 3531 (~3.5 GB) |
+| Sylvan.Data.Excel | 7025.0…7233.9 | 7226.5 (~7 s) | 187.4 |
+| ExcelDataReader | 17150.9…17903.0 | 17447.3 (~17 s) | 170.2 |
+| ClosedXML | 57872.7…60239.6 | 58631.2 (~59 s) | 3531 (~3.4 GB) |
 
 **Unfiltered:**
 
@@ -197,11 +203,11 @@ Ferrum / ExcelReader.NET / Hypaxel / XLSight rows are from the 3-launch File+Tak
 | ExcelReader.NET | 1592.3…1633.7 | 1600.4 | 162.4 |
 | Hypaxel | 2538.8…2624.8 | 2549.5 | 175.9 |
 | XLSight | 2601.3…2809.6 | 2745.2 | 114.8 |
-| Sylvan.Data.Excel | not rerun (from 1m-comparison single launch) | 7115 (~7 s) | 188 |
-| ExcelDataReader | not rerun (from 1m-comparison single launch) | 17293 (~17 s) | 170 |
-| ClosedXML | not rerun (from 1m-comparison single launch) | 57332 (~57 s) | 3520 (~3.5 GB) |
+| Sylvan.Data.Excel | 7116.7…7213.1 | 7158.4 (~7 s) | 187.8 |
+| ExcelDataReader | 17408.6…17478.1 | 17431.9 (~17 s) | 170.0 |
+| ClosedXML | 60336.3…61025.0 | 60373.9 (~60 s) | 3529 (~3.4 GB) |
 
-Summary: Ferrum warm ≈ **1.17–1.22 s** filtered / **1.56–1.57 s** unfiltered, RSS ≈ **116–118 MiB** (~122 MB). Every Ferrum warm beat every ExcelReader.NET / Hypaxel / XLSight warm across the three launches after File+Take; Sylvan / ExcelDataReader / ClosedXML remain far slower on the earlier single-launch measurements (~7 s / ~17 s / ~57–58 s).
+Summary: Ferrum warm ≈ **1.17–1.22 s** filtered / **1.56–1.57 s** unfiltered, RSS ≈ **116–118 MiB** (~122 MB). Every Ferrum warm beat every ExcelReader.NET / Hypaxel / XLSight warm across the three launches after File+Take; Sylvan / ExcelDataReader / ClosedXML remain far slower (~7 s / ~17 s / ~59–60 s).
 
 ## Architecture
 

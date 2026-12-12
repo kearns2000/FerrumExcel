@@ -5,10 +5,16 @@
     <IsPackable>true</IsPackable>
     <Version>0.1.0-alpha.1</Version>
     <PackageId>Ferrum.Excel</PackageId>
-    <Authors>Ferrum</Authors>
+    <Authors>Patrick Kearns</Authors>
+    <Copyright>Copyright (c) 2026 Patrick Kearns</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <Description>Filtered streaming reads of one worksheet from a local xlsx file.</Description>
+    <PackageProjectUrl>https://github.com/kearns2000/FerrumExcel</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/kearns2000/FerrumExcel</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <Description>Column-selective .xlsx reader for .NET. Excel.Scan reads one local worksheet, projects chosen columns, optionally applies a numeric lower-bound filter in Rust before rows cross the ABI, and delivers matching rows through synchronous batches.</Description>
+    <PackageTags>xlsx;excel;reader;dotnet;spreadsheet;csharp;streaming;scan;filter</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>ferrum-logo.png</PackageIcon>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <FerrumOs Condition="$([MSBuild]::IsOSPlatform('Windows'))">win</FerrumOs>
     <FerrumOs Condition="$([MSBuild]::IsOSPlatform('OSX'))">osx</FerrumOs>
@@ -66,6 +72,7 @@
 
   <ItemGroup>
     <None Include="$(RepoRoot)README.md" Pack="true" PackagePath="\" />
+    <None Include="$(RepoRoot)assets/ferrum-logo.png" Pack="true" PackagePath="\" />
   </ItemGroup>
 
   <Target Name="PackFerrumNative" BeforeTargets="_GetPackageFiles" DependsOnTargets="BuildFerrumNative">
