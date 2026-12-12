@@ -60,12 +60,21 @@ jobs:
             mkdir -p "artifacts/native/${rid}"
             cp -a "native-artifacts/native-${rid}/." "artifacts/native/${rid}/"
           done
-      - name: Pack without publishing
-        run: dotnet pack src/Ferrum.Excel/Ferrum.Excel.csproj -c Release -o artifacts/packages /p:FerrumSkipNativeBuild=true
+      - name: Derive version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: version
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - name: Pack Ferrum.Excel
+        run: |
+          ARGS=(-c Release -o artifacts/packages /p:FerrumSkipNativeBuild=true)
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            ARGS+=(/p:Version=${{ steps.version.outputs.version }} /p:PackageVersion=${{ steps.version.outputs.version }})
+          fi
+          dotnet pack src/Ferrum.Excel/Ferrum.Excel.csproj "${ARGS[@]}"
       - uses: actions/upload-artifact@v4
         with:
           name: nupkg
-          path: artifacts/packages/*.nupkg
+          path: artifacts/packages/Ferrum.Excel*.nupkg
           if-no-files-found: error
 
   smoke:
@@ -111,15 +120,53 @@ jobs:
             packages_nuget="$packages"
           fi
           test -f "$file_bash"
+          nupkg="$(ls "$packages"/Ferrum.Excel.*.nupkg | head -n 1)"
+          version="$(basename "$nupkg" .nupkg | sed 's/^Ferrum\.Excel\.//')"
+          test -n "$version"
           export NUGET_PACKAGES="$cache"
           dotnet new nugetconfig --output "$work" --force
           dotnet nuget add source "$packages_nuget" --name local --configfile "$work/nuget.config"
           dotnet new console --framework net11.0 --output "$work/app" --force
-          dotnet add "$work/app/app.csproj" package Ferrum.Excel --version 0.1.0-alpha.1 --source "$packages_nuget"
+          dotnet add "$work/app/app.csproj" package Ferrum.Excel --version "$version" --source "$packages_nuget"
           printf '%s\n' 'using Ferrum.Excel;' 'if (args.Length != 1) return 2;' 'long count = 0;' 'Excel.Scan(args[0], "Policies", ["PolicyId"], batch => { foreach (var row in batch) count++; });' 'Console.WriteLine(count);' 'return 0;' > "$work/app/Program.cs"
           dotnet run --project "$work/app" -c Release -- "$file_bash" > "$work/out.txt"
           grep -q '^1000$' "$work/out.txt"
           (cd "$other" && dotnet run --project "$work/app" -c Release -- "$file_bash" > "$work/out2.txt")
           grep -q '^1000$' "$work/out2.txt"
 
-# Publication to a feed is intentionally absent.
+  publish:
+    name: Publish to NuGet
+    # Only publish for version tags, e.g. v1.0.0
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: smoke
+    runs-on: ubuntu-24.04
+    permissions:
+      # Required for NuGet.org trusted publishing (OIDC token exchange).
+      id-token: write
+      contents: read
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          name: nupkg
+          path: artifacts/packages
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.101
+
+      # Exchanges the GitHub Actions OIDC token for a short-lived NuGet.org API key.
+      # Configure a Trusted Publishing policy on nuget.org for this repository/workflow,
+      # and set the repository secret NUGET_USER to your nuget.org account name.
+      - name: NuGet login (trusted publishing)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Push packages
+        run: >-
+          dotnet nuget push "artifacts/packages/Ferrum.Excel*.nupkg"
+          --api-key ${{ steps.login.outputs.NUGET_API_KEY }}
+          --source https://api.nuget.org/v3/index.json
+          --skip-duplicate
